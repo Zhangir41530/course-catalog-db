@@ -6,46 +6,44 @@ PostgreSQL schema for the course catalog (Lab 6, “Advanced Web Technologies”
 
 PostgreSQL 16 or newer is required. Once, as the `postgres` superuser:
 
-```sql
-CREATE ROLE catalog_app LOGIN PASSWORD 'change-me';
-CREATE DATABASE course_catalog OWNER catalog_app;
+    CREATE ROLE catalog_app LOGIN PASSWORD 'change-me';
+    CREATE DATABASE course_catalog OWNER catalog_app;
+
 Then, from the project folder (it stops at the first error):
 
-Bash
-psql -h localhost -U catalog_app -d course_catalog -v ON_ERROR_STOP=1 -f schema.sql
-psql -h localhost -U catalog_app -d course_catalog -v ON_ERROR_STOP=1 -f seed.sql
-psql -h localhost -U catalog_app -d course_catalog -v ON_ERROR_STOP=1 -f queries.sql
-The password change-me is for teaching; real projects keep passwords out of git.
+    psql -h localhost -U catalog_app -d course_catalog -v ON_ERROR_STOP=1 -f schema.sql
+    psql -h localhost -U catalog_app -d course_catalog -v ON_ERROR_STOP=1 -f seed.sql
+    psql -h localhost -U catalog_app -d course_catalog -v ON_ERROR_STOP=1 -f queries.sql
 
-```markdown
+The password `change-me` is for teaching; real projects keep passwords out of git.
+
 ## Schema
 
-```mermaid
-erDiagram
-    COURSES ||--o{ ENROLLMENTS : "course enrollments"
-    STUDENTS ||--o{ ENROLLMENTS : "student enrollments"
-    COURSES {
-        text id PK "course slug"
-        text title
-        text description
-        integer credits
-        boolean is_elective
-        integer likes
-    }
-    STUDENTS {
-        bigint id PK
-        text name
-        text email UK
-    }
-    ENROLLMENTS {
-        bigint id PK
-        text course_id FK
-        bigint student_id FK
-        timestamptz enrolled_at
-    }
-The schema consists of three tables: courses, students, and enrollments. enrollments acts as an associative junction table implementing a many-to-many relationship between courses and students via two one-to-many relationships (courses to enrollments and students to enrollments).
+    erDiagram
+        COURSES ||--o{ ENROLLMENTS : "course enrollments"
+        STUDENTS ||--o{ ENROLLMENTS : "student enrollments"
+        COURSES {
+            text id PK "course slug"
+            text title
+            text description
+            integer credits
+            boolean is_elective
+            integer likes
+        }
+        STUDENTS {
+            bigint id PK
+            text name
+            text email UK
+        }
+        ENROLLMENTS {
+            bigint id PK
+            text course_id FK
+            bigint student_id FK
+            timestamptz enrolled_at
+        }
 
-```markdown
+The schema consists of three tables: `courses`, `students`, and `enrollments`. `enrollments` acts as an associative junction table implementing a many-to-many relationship between `courses` and `students` via two one-to-many relationships (`courses` to `enrollments` and `students` to `enrollments`).
+
 ## Design decisions
 
 - **`courses.id` (`text` slug) vs `students.id` (`bigint` identity):** Human-readable slugs like `modern-frontend` make course URLs clean and self-descriptive without extra lookups, and course identifiers rarely change. Students need an auto-incrementing surrogate `bigint` key because names and emails can change, while integer IDs are compact and fast to join.
@@ -84,27 +82,22 @@ Database `idx_demo`: 500 courses, 20,000 students, 50,000 enrollments.
 | Rows Removed by Filter | `49997` | `0` |
 | Execution Time | `3.284 ms` | `0.063 ms` |
 
-```text
--- Before index
-Seq Scan on enrollments  (cost=0.00..1042.00 rows=3 width=34)
-  Filter: (student_id = 777)
+    -- Before index
+    Seq Scan on enrollments  (cost=0.00..1042.00 rows=3 width=34)
+      Filter: (student_id = 777)
 
--- After index
-Bitmap Heap Scan on enrollments  (cost=4.31..15.59 rows=3 width=34)
-  Recheck Cond: (student_id = 777)
-  ->  Bitmap Index Scan on enrollments_student_id_idx  (cost=0.00..4.31 rows=3 width=0)
-        Index Cond: (student_id = 777)
-
+    -- After index
+    Bitmap Heap Scan on enrollments  (cost=4.31..15.59 rows=3 width=34)
+      Recheck Cond: (student_id = 777)
+      ->  Bitmap Index Scan on enrollments_student_id_idx  (cost=0.00..4.31 rows=3 width=0)
+            Index Cond: (student_id = 777)
 
 Answers to the questions:
 
-Why didn't PostgreSQL create an index on enrollments.student_id, although there are indexes on email and course_id? PostgreSQL automatically creates indexes for PRIMARY KEY and UNIQUE constraints (students_email_key and the composite unique index enrollments_course_id_student_id_key), but never for FOREIGN KEY columns automatically. A composite index on (course_id, student_id) supports searches by its leading column course_id, not standalone searches by student_id.
+1. **Why didn't PostgreSQL create an index on `enrollments.student_id`, although there are indexes on `email` and `course_id`?** PostgreSQL automatically creates indexes for `PRIMARY KEY` and `UNIQUE` constraints (`students_email_key` and the composite unique index `enrollments_course_id_student_id_key`), but never for `FOREIGN KEY` columns automatically. A composite index on `(course_id, student_id)` supports searches by its leading column `course_id`, not standalone searches by `student_id`.
+2. **Why does a primary-key lookup on `courses` (six rows) use `Seq Scan`, while on `enrollments` (50 thousand rows) it goes through an index?** The entire 6-row `courses` table fits into a single 8 KB data page, so reading that one page sequentially (`cost=0.00..1.07`) is faster and cheaper than traversing a B-tree index page plus a heap page. For 50,000 rows in `enrollments`, a sequential scan reads hundreds of pages, making the index far cheaper.
+3. **Name two operations that an index on `student_id` will speed up.** Querying all enrollments belonging to a specific student (`WHERE student_id = ...`), and cascading deletes (`ON DELETE CASCADE`) when a student row is deleted from `students`.
 
-Why does a primary-key lookup on courses (six rows) use Seq Scan, while on enrollments (50 thousand rows) it goes through an index? The entire 6-row courses table fits into a single 8 KB data page, so reading that one page sequentially (cost=0.00..1.07) is faster and cheaper than traversing a B-tree index page plus a heap page. For 50,000 rows in enrollments, a sequential scan reads hundreds of pages, making the index far cheaper.
-
-Name two operations that an index on student_id will speed up. Querying all enrollments belonging to a specific student (WHERE student_id = ...), and cascading deletes (ON DELETE CASCADE) when a student row is deleted from students.
-
-```markdown
 ## Transaction
 
 Scenario: enroll a new student in a course — two inserts in one transaction.
